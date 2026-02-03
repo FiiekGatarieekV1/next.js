@@ -56,8 +56,10 @@ pub enum Liveness {
 pub enum EsmExport {
     /// A local binding that is exported (export { a } or export const a = 1)
     ///
-    /// The last bool is true if the binding is a mutable binding
-    LocalBinding(RcStr, Liveness),
+    /// Fields: (local_name, liveness, mangled_export_key)
+    /// The mangled_export_key is Some when the export should use a different key than the
+    /// original export name (e.g., for export name shortening/mangling).
+    LocalBinding(RcStr, Liveness, Option<RcStr>),
     /// An imported binding that is exported (export { a as b } from "...")
     ///
     /// The last bool is true if the binding is a mutable binding
@@ -595,6 +597,7 @@ impl EsmExports {
         eval_context: &EvalContext,
         module: ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>,
     ) -> Result<CodeGeneration> {
+        let _this = self.await?;
         let export_usage_info = chunking_context
             .module_export_usage(*ResolvedVc::upcast(module))
             .await?;
@@ -657,7 +660,7 @@ impl EsmExports {
                 EsmExport::Error => ExportBinding::Getter(quote!(
                     "(() => { throw new Error(\"Failed binding. See build errors!\"); })" as Expr,
                 )),
-                EsmExport::LocalBinding(name, liveness) => {
+                EsmExport::LocalBinding(name, liveness, _) => {
                     // TODO ideally, this information would just be stored in
                     // EsmExport::LocalBinding and we wouldn't have to re-correlated this
                     // information with eval_context.imports.exports to get the syntax context.
@@ -787,10 +790,16 @@ impl EsmExports {
                 }
             };
             if exprs != ExportBinding::None {
+                // Get the mangled name from LocalBinding if present, otherwise use the original
+                // name
+                let export_key = match local {
+                    EsmExport::LocalBinding(_, _, Some(mangled)) => mangled.as_str().into(),
+                    _ => exported.as_str().into(),
+                };
                 getters.push(Some(
                     Expr::Lit(Lit::Str(Str {
                         span: DUMMY_SP,
-                        value: exported.as_str().into(),
+                        value: export_key,
                         raw: None,
                     }))
                     .into(),

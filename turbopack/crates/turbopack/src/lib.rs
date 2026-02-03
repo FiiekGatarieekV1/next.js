@@ -192,6 +192,8 @@ async fn apply_module_type(
                         ))
                     }
                     Some(TreeShakingMode::ReexportsOnly) => {
+                        // get_split will return the split module iff necessary due to mangling or
+                        // re-exportsœ
                         if let Some(part) = part {
                             match part {
                                 ModulePart::Evaluation => {
