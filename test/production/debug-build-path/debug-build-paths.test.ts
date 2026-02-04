@@ -179,7 +179,7 @@ describe('debug-build-paths', () => {
         expect(buildResult.cliOutput).toContain('○ /about')
         expect(buildResult.cliOutput).toContain('○ /dashboard')
         expect(buildResult.cliOutput).toContain('/blog/[slug]')
-        expect(buildResult.cliOutput).not.toContain('/with-type-error')
+        expect(buildResult.cliOutput).not.toMatch(/[○ƒ] \/with-type-error/)
       })
 
       it('should exclude dynamic route paths with negation', async () => {
@@ -193,7 +193,9 @@ describe('debug-build-paths', () => {
 
         expect(buildResult.cliOutput).toContain('Route (app)')
         expect(buildResult.cliOutput).toContain('/blog/[slug]')
-        expect(buildResult.cliOutput).not.toContain('/blog/[slug]/comments')
+        expect(buildResult.cliOutput).not.toMatch(
+          /[○ƒ] \/blog\/\[slug\]\/comments/
+        )
       })
 
       it('should support multiple negation patterns', async () => {
@@ -208,7 +210,7 @@ describe('debug-build-paths', () => {
         expect(buildResult.cliOutput).toContain('Route (app)')
         expect(buildResult.cliOutput).toContain('○ /')
         expect(buildResult.cliOutput).toContain('○ /about')
-        expect(buildResult.cliOutput).not.toContain('/with-type-error')
+        expect(buildResult.cliOutput).not.toMatch(/[○ƒ] \/with-type-error/)
         expect(buildResult.cliOutput).not.toContain('○ /dashboard')
       })
 
@@ -223,7 +225,20 @@ describe('debug-build-paths', () => {
         expect(buildResult.cliOutput).toContain('○ /')
         expect(buildResult.cliOutput).toContain('○ /about')
         expect(buildResult.cliOutput).toContain('○ /foo')
-        expect(buildResult.cliOutput).not.toContain('/with-type-error')
+        expect(buildResult.cliOutput).not.toMatch(/[○ƒ] \/with-type-error/)
+      })
+
+      it('should log when pattern matches files', async () => {
+        const buildResult = await next.build({
+          args: [
+            '--debug-build-paths',
+            'app/**/page.tsx,!app/with-type-error/**',
+          ],
+        })
+        expect(buildResult.exitCode).toBe(0)
+        expect(buildResult.cliOutput).toMatch(
+          /Pattern ".*" did match \d+ files/
+        )
       })
     })
 
