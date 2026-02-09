@@ -562,4 +562,4 @@ exports.useSyncExternalStore = function (
 exports.useTransition = function () {
   return ReactSharedInternals.H.useTransition();
 };
-exports.version = "19.3.0-canary-3e00319b-20260203";
+exports.version = "19.3.0-canary-2dd9b7cf-20260208";
