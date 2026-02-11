@@ -5,6 +5,9 @@
  * before dynamic data streams in. This enables deterministic testing of
  * loading states without race conditions.
  *
+ * The protocol is cookie-based: the test framework sets/clears a cookie on the
+ * browser context, and Next.js listens for changes via the CookieStore API.
+ *
  * Usage example:
  *
  *   await instant(page, async () => {
@@ -25,6 +28,8 @@
 import { nextTestSetup } from 'e2e-utils'
 import type * as Playwright from 'playwright'
 
+const COOKIE_NAME = 'next-instant-navigation-testing'
+
 describe('instant-navigation-testing-api', () => {
   const { next } = nextTestSetup({
     files: __dirname,
@@ -39,7 +44,8 @@ describe('instant-navigation-testing-api', () => {
    * We use this pattern so our test assertions look as close as possible to
    * what users would write with the actual Playwright helper package. The
    * Next.js test infra wraps Playwright with its own BrowserInterface, but
-   * the Instant Navigation Testing API is designed to work with native Playwright.
+   * the Instant Navigation Testing API is designed to work with native
+   * Playwright.
    */
   async function openPage(url: string): Promise<Playwright.Page> {
     let page: Playwright.Page
@@ -63,22 +69,15 @@ describe('instant-navigation-testing-api', () => {
     page: Playwright.Page,
     fn: () => Promise<T>
   ): Promise<T> {
-    await page.evaluate(() =>
-      (window as any).__EXPERIMENTAL_NEXT_TESTING__?.navigation.lock()
-    )
+    const context = page.context()
+    const domain = new URL(page.url()).hostname
+    await context.addCookies([
+      { name: COOKIE_NAME, value: '1', domain, path: '/' },
+    ])
     try {
       return await fn()
     } finally {
-      // Wait for the page to be ready before unlocking. This is only necessary
-      // when fn() triggers a full page navigation (e.g. page.reload() or
-      // clicking a plain anchor), since the new page needs time to initialize.
-      await page.waitForFunction(
-        () =>
-          typeof (window as any).__EXPERIMENTAL_NEXT_TESTING__ !== 'undefined'
-      )
-      await page.evaluate(() =>
-        (window as any).__EXPERIMENTAL_NEXT_TESTING__?.navigation.unlock()
-      )
+      await context.clearCookies({ name: COOKIE_NAME })
     }
   }
 
@@ -167,19 +166,17 @@ describe('instant-navigation-testing-api', () => {
   it('logs an error when attempting to nest instant scopes', async () => {
     const page = await openPage('/')
 
-    const errors: string[] = []
-    page.on('console', (msg) => {
-      if (msg.type() === 'error') {
-        errors.push(msg.text())
-      }
-    })
-
     await instant(page, async () => {
-      // Attempt to nest another instant scope - should log an error
+      // Wait for the console error that fires asynchronously via the
+      // CookieStore change event when a nested lock is attempted.
+      const consoleError = page.waitForEvent('console', {
+        predicate: (msg) =>
+          msg.type() === 'error' && msg.text().includes('already acquired'),
+      })
+      // Attempt to nest another instant scope — should log an error
       await instant(page, async () => {})
+      await consoleError
     })
-
-    expect(errors.some((e) => e.includes('already acquired'))).toBe(true)
   })
 
   it('renders static shell on page reload', async () => {

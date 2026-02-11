@@ -1,16 +1,24 @@
 /**
  * Navigation lock for the Instant Navigation Testing API.
  *
- * This module is not meant to be used directly. It's exposed on the window
- * object and intended to be called via a wrapper API integrated into an
- * e2e testing framework like Playwright:
+ * This module is not meant to be used directly. It's exposed via a cookie-based
+ * protocol intended to be driven by an e2e testing framework like Playwright:
  *
  *   async function instant(page, fn) {
- *     await page.evaluate(() => window.__EXPERIMENTAL_NEXT_TESTING__.navigation.lock())
+ *     const context = page.context()
+ *     const domain = new URL(page.url()).hostname
+ *     await context.addCookies([{
+ *       name: 'next-instant-navigation-testing',
+ *       value: '1',
+ *       domain,
+ *       path: '/',
+ *     }])
  *     try {
  *       return await fn()
  *     } finally {
- *       await page.evaluate(() => window.__EXPERIMENTAL_NEXT_TESTING__.navigation.unlock())
+ *       await context.clearCookies({
+ *         name: 'next-instant-navigation-testing',
+ *       })
  *     }
  *   }
  *
@@ -20,6 +28,9 @@
  *     await expect(page.locator('[data-testid="loading"]')).toBeVisible()
  *   })
  *
+ * Next.js never writes to the cookie — it only reads and listens for changes
+ * via the CookieStore API's `change` event.
+ *
  * When the lock is acquired:
  * - Routes without a prefetch cache hit will wait for prefetch to complete
  *   before navigating.
@@ -27,12 +38,12 @@
  *   into the UI.
  *
  * For MPA navigations (page reload, full page load):
- * - A cookie is set that tells the server to render only the static shell.
- * - When the lock is released, the cookie is cleared and a refresh is
- *   triggered to fetch dynamic data.
+ * - The cookie tells the server to render only the static shell.
+ * - When the lock is released (cookie deleted), a refresh is triggered to
+ *   fetch dynamic data.
  *
  * This allows tests to assert on the prefetched UI state before dynamic
- * content streams in. Network requests are not blocked - they proceed in
+ * content streams in. Network requests are not blocked — they proceed in
  * parallel while the lock is held.
  *
  * All functions in this module are wrapped in checks for the testing API,
@@ -53,80 +64,71 @@ let lockState: NavigationLockState | null = null
 // When true, releasing the lock will trigger a refresh to fetch dynamic data.
 let mpaLockedStateNeedsRefresh = false
 
-/**
- * Acquires the navigation lock. While locked, navigations will wait for
- * prefetch tasks to complete before proceeding.
- *
- * Also sets a cookie so that MPA navigations (page reload, full page load)
- * will render only the static shell.
- *
- * Logs an error if the lock is already acquired (concurrent locks are not
- * allowed).
- *
- * Not exposed in production builds by default.
- */
-export function acquireNavigationLock(): void {
-  if (process.env.__NEXT_EXPOSE_TESTING_API) {
-    if (lockState !== null) {
-      console.error(
-        'Navigation lock already acquired. Concurrent locks are not allowed. ' +
-          'Did you forget to release the previous lock?'
-      )
-      return
-    }
-
-    let resolve: () => void
-    const promise = new Promise<void>((r) => {
-      resolve = r
-    })
-    lockState = { promise, resolve: resolve! }
-
-    // Set cookie for MPA navigations
-    document.cookie = `${NEXT_INSTANT_TEST_COOKIE}=1;path=/`
-  }
+function acquireLock(): void {
+  let resolve: () => void
+  const promise = new Promise<void>((r) => {
+    resolve = r
+  })
+  lockState = { promise, resolve: resolve! }
 }
 
 /**
- * Releases the navigation lock. Any navigations that were waiting for
- * prefetch completion will now proceed with dynamic data fetching.
+ * Starts listening for changes to the instant navigation test cookie via the
+ * CookieStore API. When the cookie is added (by the test framework), the
+ * in-memory lock is acquired. When the cookie is deleted, the lock is released.
  *
- * If the page was loaded while locked (MPA navigation), this also triggers
- * a refresh to fetch the dynamic data that was blocked during the initial
- * page load.
- *
- * The cookie is always cleared to prevent stale state, even if the
- * in-memory lock was not acquired.
- *
- * Not exposed in production builds by default.
+ * This should be called once during page initialization.
  */
-export function releaseNavigationLock(): void {
+export function startListeningForInstantNavigationCookie(): void {
   if (process.env.__NEXT_EXPOSE_TESTING_API) {
-    if (lockState !== null) {
-      lockState.resolve()
-      lockState = null
+    if (typeof cookieStore === 'undefined') {
+      return
     }
+    cookieStore.addEventListener('change', (event: CookieChangeEvent) => {
+      // Check if our cookie was added
+      for (const cookie of event.changed) {
+        if (cookie.name === NEXT_INSTANT_TEST_COOKIE) {
+          if (lockState !== null) {
+            console.error(
+              'Navigation lock already acquired. Concurrent locks ' +
+                'are not allowed. Did you forget to release the ' +
+                'previous lock?'
+            )
+            return
+          }
+          acquireLock()
+          return
+        }
+      }
 
-    // Clear the cookie
-    document.cookie = `${NEXT_INSTANT_TEST_COOKIE}=;path=/;max-age=0`
+      // Check if our cookie was deleted
+      for (const cookie of event.deleted) {
+        if (cookie.name === NEXT_INSTANT_TEST_COOKIE) {
+          if (lockState !== null) {
+            lockState.resolve()
+            lockState = null
+          }
 
-    // If the page was loaded with the cookie set (MPA navigation), trigger a
-    // refresh to fetch the dynamic data that was blocked during SSR.
-    if (mpaLockedStateNeedsRefresh) {
-      mpaLockedStateNeedsRefresh = false
-      const { refreshAfterInstantNavigationTest } =
-        require('../app-router-instance') as typeof import('../app-router-instance')
-      refreshAfterInstantNavigationTest()
-    }
+          // If the page was loaded with the cookie set (MPA navigation),
+          // trigger a refresh to fetch the dynamic data that was blocked
+          // during SSR.
+          if (mpaLockedStateNeedsRefresh) {
+            mpaLockedStateNeedsRefresh = false
+            const { refreshAfterInstantNavigationTest } =
+              require('../app-router-instance') as typeof import('../app-router-instance')
+            refreshAfterInstantNavigationTest()
+          }
+          return
+        }
+      }
+    })
   }
 }
 
 /**
  * Returns true if the navigation lock is currently active. Checks the cookie
  * rather than in-memory lockState because the cookie survives across MPA
- * navigations (page reloads).
- *
- * Not exposed in production builds by default. Always returns false when the
- * testing API is not available.
+ * navigations (page reloads). Returns false when the testing API is disabled.
  */
 export function isNavigationLocked(): boolean {
   if (process.env.__NEXT_EXPOSE_TESTING_API) {
@@ -138,8 +140,6 @@ export function isNavigationLocked(): boolean {
 /**
  * Waits for the navigation lock to be released, if it's currently held.
  * No-op if the lock is not acquired.
- *
- * Not exposed in production builds by default.
  */
 export async function waitForNavigationLockIfActive(): Promise<void> {
   if (process.env.__NEXT_EXPOSE_TESTING_API) {
@@ -156,30 +156,39 @@ export async function waitForNavigationLockIfActive(): Promise<void> {
  * 1. Client-side navigations during the instant scope also block dynamic data
  * 2. When the lock is released, a refresh is triggered to fetch dynamic data
  *
- * Returns true if the page was loaded during an instant navigation test.
+ * Also handles the case where the test cookie was cleared before client JS
+ * initialized — the server embeds a signal in the HTML so we can detect this
+ * and trigger a refresh immediately.
  *
- * Not exposed in production builds by default.
+ * Returns true if the page was loaded during an instant navigation test.
  */
 export function initializeInstantNavigationTestState(): boolean {
   if (process.env.__NEXT_EXPOSE_TESTING_API) {
-    if (!document.cookie.includes(NEXT_INSTANT_TEST_COOKIE + '=')) {
-      return false
+    const wasRenderedInInstantMode =
+      (self as any).__NEXT_INSTANT_TEST_RENDERED === 1
+
+    if (document.cookie.includes(NEXT_INSTANT_TEST_COOKIE + '=')) {
+      // Cookie is still set — the instant scope is still active. Acquire
+      // the lock and set the MPA flag so we refresh when the lock is
+      // released (cookie deleted).
+      mpaLockedStateNeedsRefresh = true
+      if (lockState === null) {
+        acquireLock()
+      }
+      return true
     }
 
-    // Set the MPA flag so we know to trigger a refresh when the lock is released
-    mpaLockedStateNeedsRefresh = true
-
-    // Also acquire the in-memory lock so client-side navigations during the
-    // instant scope also block dynamic data
-    if (lockState === null) {
-      let resolve: () => void
-      const promise = new Promise<void>((r) => {
-        resolve = r
-      })
-      lockState = { promise, resolve: resolve! }
+    if (wasRenderedInInstantMode) {
+      // The server rendered in instant test mode but the cookie was cleared
+      // before client JS initialized. The test scope has already ended, so
+      // trigger a refresh to fetch the dynamic data.
+      const { refreshAfterInstantNavigationTest } =
+        require('../app-router-instance') as typeof import('../app-router-instance')
+      refreshAfterInstantNavigationTest()
+      return true
     }
 
-    return true
+    return false
   }
   return false
 }

@@ -1015,6 +1015,10 @@ export async function continueStaticFallbackPrerender(
  * provided by the resume render at request time. Instead of performing a
  * resume render, this inserts a client resume script that fetches the static
  * data only, then closes the document.
+ *
+ * Also injects a signal (`self.__NEXT_INSTANT_TEST_RENDERED`) so the client
+ * knows the page was rendered in instant test mode, even if the test cookie
+ * is cleared before client JS initializes.
  */
 export function serveStaticShellForInstantNavigationTest(
   staticShellHtml: string,
@@ -1023,7 +1027,12 @@ export function serveStaticShellForInstantNavigationTest(
   const transformed = chainTransformers(streamFromString(staticShellHtml), [
     createClientResumeScriptInsertionTransformStream(requestId),
   ])
-  return chainStreams(transformed, streamFromString(CLOSE_TAG))
+  const instantTestSignal =
+    '<script>self.__NEXT_INSTANT_TEST_RENDERED=1</script>'
+  return chainStreams(
+    transformed,
+    streamFromString(instantTestSignal + CLOSE_TAG)
+  )
 }
 
 type ContinueResumeOptions = {
