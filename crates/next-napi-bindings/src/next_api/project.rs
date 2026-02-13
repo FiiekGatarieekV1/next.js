@@ -959,12 +959,13 @@ async fn get_entrypoints_with_issues_operation(
 }
 
 #[turbo_tasks::function(operation)]
-fn project_container_entrypoints_operation(
+async fn project_container_entrypoints_operation(
     // the container is a long-lived object with internally mutable state, there's no risk of it
     // becoming stale
     container: ResolvedVc<ProjectContainer>,
-) -> Vc<Entrypoints> {
-    container.entrypoints()
+) -> Result<Vc<Entrypoints>> {
+    turbo_tasks::mark_root();
+    container.entrypoints().resolve().await
 }
 
 #[turbo_tasks::value(serialization = "none")]
@@ -1062,6 +1063,7 @@ pub async fn all_entrypoints_write_to_disk_operation(
     project: ResolvedVc<ProjectContainer>,
     app_dir_only: bool,
 ) -> Result<Vc<Entrypoints>> {
+    turbo_tasks::mark_root();
     let output_assets_operation = output_assets_operation(project, app_dir_only);
     project
         .project()
@@ -1069,7 +1071,7 @@ pub async fn all_entrypoints_write_to_disk_operation(
         .as_side_effect()
         .await?;
 
-    Ok(project.entrypoints())
+    Ok(project.entrypoints().resolve().await?)
 }
 
 #[turbo_tasks::function(operation)]
