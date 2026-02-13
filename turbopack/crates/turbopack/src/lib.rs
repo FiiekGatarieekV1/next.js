@@ -51,9 +51,7 @@ use turbopack_ecmascript::{
         external_module::{CachedExternalModule, CachedExternalTracingMode, CachedExternalType},
         follow_reexports,
     },
-    side_effect_optimization::{
-        facade::module::EcmascriptModuleFacadeModule, locals::module::EcmascriptModuleLocalsModule,
-    },
+    side_effect_optimization::facade::module::EcmascriptModuleFacadeModule,
     tree_shake::asset::EcmascriptModulePartAsset,
 };
 use turbopack_json::JsonModuleAsset;
@@ -193,33 +191,13 @@ async fn apply_module_type(
                         ))
                     }
                     Some(TreeShakingMode::ReexportsOnly) => {
+                        // Returns the split module if necessary due to re-exports
                         if let Some(part) = part {
                             match part {
-                                ModulePart::Evaluation => {
-                                    if *module.get_exports().split_locals_and_reexports().await? {
-                                        Vc::upcast(EcmascriptModuleLocalsModule::new(*module))
-                                    } else {
-                                        Vc::upcast(*module)
-                                    }
-                                }
+                                ModulePart::Evaluation => Vc::upcast(module.get_locals_if_split()),
                                 ModulePart::Export(_) => {
-                                    if *module.get_exports().split_locals_and_reexports().await? {
-                                        apply_reexport_tree_shaking(
-                                            Vc::upcast(
-                                                EcmascriptModuleFacadeModule::new(
-                                                    Vc::upcast(*module),
-                                                    ModulePart::facade(),
-                                                )
-                                                .resolve()
-                                                .await?,
-                                            ),
-                                            part,
-                                        )
+                                    apply_reexport_tree_shaking(module.get_facade_if_split(), part)
                                         .await?
-                                    } else {
-                                        apply_reexport_tree_shaking(Vc::upcast(*module), part)
-                                            .await?
-                                    }
                                 }
                                 _ => bail!(
                                     "Invalid module part \"{}\" for reexports only tree shaking \
@@ -227,13 +205,8 @@ async fn apply_module_type(
                                     part
                                 ),
                             }
-                        } else if *module.get_exports().split_locals_and_reexports().await? {
-                            Vc::upcast(EcmascriptModuleFacadeModule::new(
-                                Vc::upcast(*module),
-                                ModulePart::facade(),
-                            ))
                         } else {
-                            Vc::upcast(*module)
+                            Vc::upcast(module.get_facade_if_split())
                         }
                     }
                     None => Vc::upcast(*module),
@@ -298,7 +271,11 @@ async fn apply_module_type(
         }
     }
 
-    Ok(ProcessResult::Module(module).cell())
+    Ok(ProcessResult::Module {
+        module,
+        boundary: None,
+    }
+    .cell())
 }
 
 async fn apply_reexport_tree_shaking(
@@ -904,8 +881,11 @@ impl AssetContext for ModuleAssetContext {
                     Ok(match item {
                         ResolveResultItem::Source(source) => {
                             match &*self.process(*source, reference_type).await? {
-                                ProcessResult::Module(module) => {
-                                    ModuleResolveResultItem::Module(*module)
+                                ProcessResult::Module { module, boundary } => {
+                                    ModuleResolveResultItem::Module {
+                                        module: *module,
+                                        boundary: *boundary,
+                                    }
                                 }
                                 ProcessResult::Unknown(source) => {
                                     ModuleResolveResultItem::Unknown(*source)
@@ -1103,7 +1083,8 @@ pub async fn replace_external(
         .to_resolved()
         .await?;
 
-    Ok(Some(ModuleResolveResultItem::Module(ResolvedVc::upcast(
-        module,
-    ))))
+    Ok(Some(ModuleResolveResultItem::Module {
+        module: ResolvedVc::upcast(module),
+        boundary: None,
+    }))
 }
