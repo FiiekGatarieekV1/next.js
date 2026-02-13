@@ -440,7 +440,7 @@ describe('ReactRefreshLogBox', () => {
     )
 
     if (process.env.IS_TURBOPACK_TEST) {
-      await expect(browser).toDisplayRedbox(`
+      await expect({ browser, next }).toDisplayRedbox(`
        {
          "description": "Parsing ecmascript source code failed",
          "environmentLabel": null,
@@ -707,7 +707,7 @@ describe('ReactRefreshLogBox', () => {
     await session.patch('index.module.css', `.button`)
 
     if (isTurbopack) {
-      await expect(browser).toDisplayRedbox(`
+      await expect({ browser, next }).toDisplayRedbox(`
        {
          "description": "Parsing CSS source code failed",
          "environmentLabel": null,
@@ -760,7 +760,7 @@ describe('ReactRefreshLogBox', () => {
     await session.patch('index.module.css', `button {}`)
 
     if (isTurbopack) {
-      await expect(browser).toDisplayRedbox(`
+      await expect({ browser, next }).toDisplayRedbox(`
        {
          "description": "Transforming CSS failed",
          "environmentLabel": null,
@@ -802,7 +802,7 @@ describe('ReactRefreshLogBox', () => {
        }
       `)
     } else {
-      await expect(browser).toDisplayRedbox(`
+      await expect({ browser, next }).toDisplayRedbox(`
        {
          "description": "Syntax error: Selector "button" is not pure (pure selectors must contain at least one local class or id)",
          "environmentLabel": null,

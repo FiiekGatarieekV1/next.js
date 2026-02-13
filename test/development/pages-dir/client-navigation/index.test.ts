@@ -349,18 +349,18 @@ describe('Client Navigation', () => {
 
       if (isTurbopack) {
         await expect(browser).toDisplayRedbox(`
-           {
-             "description": "An Expected error occurred",
-             "environmentLabel": null,
-             "label": "Runtime Error",
-             "source": "pages/error-in-the-browser-global-scope.js (2:9) @ module evaluation
-           > 2 |   throw new Error('An Expected error occurred')
-               |         ^",
-             "stack": [
-               "module evaluation pages/error-in-the-browser-global-scope.js (2:9)",
-             ],
-           }
-          `)
+         {
+           "description": "An Expected error occurred",
+           "environmentLabel": null,
+           "label": "Runtime Error",
+           "source": "pages/error-in-the-browser-global-scope.js (2:9) @ module evaluation
+         > 2 |   throw new Error('An Expected error occurred')
+             |         ^",
+           "stack": [
+             "module evaluation pages/error-in-the-browser-global-scope.js (2:9)",
+           ],
+         }
+        `)
       } else if (isRspack) {
         await expect(browser).toDisplayRedbox(`
          {
