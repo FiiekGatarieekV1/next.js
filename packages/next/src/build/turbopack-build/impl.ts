@@ -82,6 +82,7 @@ function getAppDebugPaths(
   pageExtensions: string[]
 ): {
   isPageRoute: boolean
+  isRouteHandler: boolean
   normalizedRoute: string
   isMetadataRoute: boolean
   debugPaths: string[]
@@ -110,6 +111,7 @@ function getAppDebugPaths(
 
   return {
     isPageRoute: !isMetadataRoute && page.endsWith('/page'),
+    isRouteHandler: !isMetadataRoute && page.endsWith('/route'),
     normalizedRoute: normalizeAppPath(page),
     isMetadataRoute,
     debugPaths,
@@ -117,40 +119,31 @@ function getAppDebugPaths(
 }
 
 /**
- * Collect deferred app routes and metadata routes in debugBuildPaths format.
- * @param pagesPaths - All pages routes to include (deferred entries only affects app routes)
+ * Collect all app routes for the second pass in debugBuildPaths format.
+ * Pages routes are intentionally excluded from the second pass.
  */
-function getDeferredBuildPaths(
-  deferredEntries: string[],
+function getSecondPassBuildPaths(
   appPaths: string[],
-  pageExtensions: string[],
-  pagesPaths: string[]
+  pageExtensions: string[]
 ): {
   app: string[]
   pages: string[]
 } {
-  const deferredAppPaths: string[] = []
+  const secondPassAppPaths: string[] = []
   for (const appPath of appPaths) {
-    const { isPageRoute, normalizedRoute, isMetadataRoute, debugPaths } =
-      getAppDebugPaths(appPath, pageExtensions)
-    if (
-      (isPageRoute && isDeferredAppRoute(normalizedRoute, deferredEntries)) ||
-      isMetadataRoute
-    ) {
-      deferredAppPaths.push(...debugPaths)
-    }
+    const { debugPaths } = getAppDebugPaths(appPath, pageExtensions)
+    secondPassAppPaths.push(...debugPaths)
   }
 
   return {
-    app: [...new Set(deferredAppPaths)],
-    // Include all pages routes so they are not filtered out
-    pages: pagesPaths,
+    app: [...new Set(secondPassAppPaths)],
+    pages: [],
   }
 }
 
 /**
- * Collect app entries and filter out deferred app pages only.
- * This keeps non-page app entries (e.g. route handlers) in the non-deferred build.
+ * Collect app entries for the first pass by excluding deferred app routes.
+ * Deferred entries can target both page routes and route handlers.
  * @param pagesPaths - All pages routes to include (deferred entries only affects app routes)
  */
 function getNonDeferredBuildPaths(
@@ -165,13 +158,12 @@ function getNonDeferredBuildPaths(
 
   const nonDeferredAppPaths: string[] = []
   for (const appPath of appPaths) {
-    const { isPageRoute, normalizedRoute, debugPaths } = getAppDebugPaths(
-      appPath,
-      pageExtensions
-    )
-    const isDeferredPage =
-      isPageRoute && isDeferredAppRoute(normalizedRoute, deferredEntries)
-    if (!isDeferredPage) {
+    const { isPageRoute, isRouteHandler, normalizedRoute, debugPaths } =
+      getAppDebugPaths(appPath, pageExtensions)
+    const isDeferredAppEntry =
+      (isPageRoute || isRouteHandler) &&
+      isDeferredAppRoute(normalizedRoute, deferredEntries)
+    if (!isDeferredAppEntry) {
       nonDeferredAppPaths.push(...debugPaths)
     }
   }
@@ -262,14 +254,9 @@ export async function turbopackBuild(): Promise<{
           pagesPaths
         )
       : null
-  const deferredBuildPaths =
+  const secondPassBuildPaths =
     hasDeferredEntries && NextBuildContext.appDir
-      ? getDeferredBuildPaths(
-          deferredEntries,
-          appPaths,
-          config.pageExtensions!,
-          pagesPaths
-        )
+      ? getSecondPassBuildPaths(appPaths, config.pageExtensions!)
       : null
 
   const persistentCaching = isFileSystemCacheEnabledForBuild(config)
@@ -312,17 +299,29 @@ export async function turbopackBuild(): Promise<{
 
   const sharedTurboOptions = {
     memoryLimit: config.experimental?.turbopackMemoryLimit,
-    dependencyTracking: persistentCaching,
+    dependencyTracking: persistentCaching || hasDeferredEntries,
     isCi: isCI,
     isShortSession: true,
   }
 
+  const firstPassBuildPaths = hasDeferredEntries
+    ? nonDeferredBuildPaths
+    : NextBuildContext.debugBuildPaths
+  const firstPassDebugBuildPaths = firstPassBuildPaths ?? undefined
+
+  // In deferred mode, keep the first pass filter on the project and apply the
+  // deferred filter as a per-write override in the second pass.
+  const projectDebugBuildPaths = hasDeferredEntries
+    ? firstPassDebugBuildPaths
+    : NextBuildContext.debugBuildPaths
+  const firstPassWriteDebugBuildPaths = hasDeferredEntries
+    ? undefined
+    : firstPassDebugBuildPaths
+
   const project = await bindings.turbo.createProject(
     {
       ...sharedProjectOptions,
-      // For deferred entries, first build only non-deferred routes
-      debugBuildPaths:
-        nonDeferredBuildPaths ?? NextBuildContext.debugBuildPaths,
+      debugBuildPaths: projectDebugBuildPaths,
     },
     sharedTurboOptions
   )
@@ -346,7 +345,10 @@ export async function turbopackBuild(): Promise<{
     let appDirOnly = NextBuildContext.appDirOnly!
 
     // First build: without deferred entries (they're renamed to .deferred)
-    let entrypoints = await project.writeAllEntrypointsToDisk(appDirOnly)
+    let entrypoints = await project.writeAllEntrypointsToDisk(
+      appDirOnly,
+      firstPassWriteDebugBuildPaths
+    )
     printBuildErrors(entrypoints, dev)
 
     let routes = entrypoints.routes
@@ -356,43 +358,27 @@ export async function turbopackBuild(): Promise<{
       throw new Error(`Turbopack build failed`)
     }
 
-    // Track which project to shutdown at the end
-    let activeProject = project
-
     // Handle deferred entries: call callback and do second build
-    if (deferredBuildPaths) {
+    if (secondPassBuildPaths) {
       // Call onBeforeDeferredEntries callback after first build completes
       if (onBeforeDeferredEntries) {
         await onBeforeDeferredEntries()
       }
 
-      // Shutdown the first project instance
-      await project.shutdown()
+      // Second build: rebuild app routes as a single final graph.
+      await project.update({
+        debugBuildPaths: secondPassBuildPaths,
+      })
+      const secondPassEntrypoints =
+        await project.writeAllEntrypointsToDisk(appDirOnly)
+      printBuildErrors(secondPassEntrypoints, dev)
 
-      // Create a new project instance with debugBuildPaths for only deferred routes
-      // A new project is needed because turbo_tasks caches entrypoints discovery
-      activeProject = await bindings.turbo.createProject(
-        {
-          ...sharedProjectOptions,
-          debugBuildPaths: deferredBuildPaths,
-        },
-        sharedTurboOptions
-      )
-
-      backgroundLogCompilationEvents(activeProject)
-
-      // Second build: only build deferred entries
-      const deferredEntrypoints =
-        await activeProject.writeAllEntrypointsToDisk(appDirOnly)
-      printBuildErrors(deferredEntrypoints, dev)
-
-      const deferredRoutes = deferredEntrypoints.routes
-      if (!deferredRoutes) {
+      const secondPassRoutes = secondPassEntrypoints.routes
+      if (!secondPassRoutes) {
         throw new Error(`Turbopack build failed`)
       }
-
-      // Merge deferred routes into the main routes
-      for (const [key, value] of deferredRoutes) {
+      // Merge second-pass app routes into the main routes.
+      for (const [key, value] of secondPassRoutes) {
         routes.set(key, value)
       }
 
@@ -485,10 +471,10 @@ export async function turbopackBuild(): Promise<{
     })
 
     if (NextBuildContext.analyze) {
-      await activeProject.writeAnalyzeData(appDirOnly)
+      await project.writeAnalyzeData(appDirOnly)
     }
 
-    const shutdownPromise = activeProject.shutdown()
+    const shutdownPromise = project.shutdown()
 
     const time = process.hrtime(startTime)
     return {
