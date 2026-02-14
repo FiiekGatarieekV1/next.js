@@ -105,7 +105,32 @@ export default function nextJest(options: { dir?: string } = {}) {
 
       const transpiled = (nextConfig?.transpilePackages ?? [])
         .concat(DEFAULT_TRANSPILED_PACKAGES)
+        // Only transpile the runtime modules that need the image-config replacement
+        // instead of the entire `next` package. This limits SWC transforms to the
+        // specific distributed image modules so we avoid unnecessary work and
+        // potential perf impact.
+        .concat([
+          'next/dist/client/image',
+          'next/dist/client/legacy/image',
+          'next/dist/shared/lib/image-external',
+        ])
         .join('|')
+
+      // In production, webpack DefinePlugin replaces process.env.__NEXT_IMAGE_OPTS
+      // with an object literal at compile time. Pass the same image config shape
+      // to the SWC transformer so it performs the same compile-time replacement
+      // during Jest transforms.
+      const imageConfig = nextConfig?.images
+        ? {
+            deviceSizes: nextConfig.images.deviceSizes,
+            imageSizes: nextConfig.images.imageSizes,
+            qualities: nextConfig.images.qualities,
+            path: nextConfig.images.path,
+            loader: nextConfig.images.loader,
+            dangerouslyAllowSVG: nextConfig.images.dangerouslyAllowSVG,
+            unoptimized: nextConfig.images.unoptimized,
+          }
+        : undefined
 
       const jestTransformerConfig: JestTransformerConfig = {
         modularizeImports: nextConfig?.modularizeImports,
@@ -116,7 +141,9 @@ export default function nextJest(options: { dir?: string } = {}) {
         serverComponents,
         isEsmProject,
         pagesDir,
+        imageConfig,
       }
+
       return {
         ...resolvedJestConfig,
 
