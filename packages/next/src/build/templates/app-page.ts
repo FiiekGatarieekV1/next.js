@@ -182,6 +182,7 @@ export async function handler(
     parsedUrl,
     interceptionRoutePatterns,
     deploymentId,
+    previewProps,
   } = prepareResult
 
   const normalizedSrcPage = normalizeAppPath(srcPage)
@@ -609,6 +610,7 @@ export async function handler(
       (await routeModule.getIncrementalCache(
         req,
         nextConfig,
+        previewProps,
         prerenderManifest,
         isMinimalMode
       ))
@@ -698,7 +700,7 @@ export async function handler(
           crossOrigin: nextConfig.crossOrigin,
           trailingSlash: nextConfig.trailingSlash,
           images: nextConfig.images,
-          previewProps: prerenderManifest.preview,
+          previewProps,
           enableTainting: nextConfig.experimental.taint,
           htmlLimitedBots: nextConfig.htmlLimitedBots,
           reactMaxHeadersLength: nextConfig.reactMaxHeadersLength,
@@ -948,6 +950,7 @@ export async function handler(
             nextConfig,
             routeKind: RouteKind.APP_PAGE,
             isFallback: true,
+            previewProps,
             prerenderManifest,
             isRoutePPREnabled,
             responseGenerator: async () =>
@@ -1126,6 +1129,7 @@ export async function handler(
         isRoutePPREnabled,
         req,
         nextConfig,
+        previewProps,
         prerenderManifest,
         waitUntil: ctx.waitUntil,
         isMinimalMode,
